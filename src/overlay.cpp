@@ -716,8 +716,8 @@ void run()
                     row_h[i] = std::max(12, (int)rsz.cy);
                 }
 
-                const int min_w = std::max(260, rc.right / 6);
-                const int max_w = std::max(340, rc.right / 3);
+                const int min_w = std::max(260, (int)(rc.right / 6));
+                const int max_w = std::max(340, (int)(rc.right / 3));
                 const int w = std::clamp(max_tw + padx * 2 + accent_w + accent_gap, min_w, max_w);
                 const int hdr_block = header.empty() ? 0 : ((int)hsz.cy + row_gap + 1 + row_gap * 2);
                 int body_h = 0;
@@ -726,12 +726,16 @@ void run()
                     body_h += row_h[i];
                 }
                 const int h = pady * 2 + hdr_block + body_h;
-                const int margin_r = std::max(24, rc.right / 53);
-                int x = s.lyric_x >= 0.65f ? (org.x + rc.right - w - margin_r)
-                                           : (org.x + (int)std::lround(s.lyric_x * rc.right) - w / 2);
-                x = std::clamp(x, (int)org.x + 12, (int)(org.x + rc.right - w - 12));
-                int y = org.y + (int)std::lround(s.lyric_y * rc.bottom) - h / 2;
-                y = std::clamp(y, (int)org.y + 12, (int)(org.y + rc.bottom - h - 12));
+                const int margin_r = std::max(24, (int)(rc.right / 53));
+                int x = s.lyric_x >= 0.65f ? ((int)org.x + (int)rc.right - w - margin_r)
+                                           : ((int)org.x + (int)std::lround(s.lyric_x * rc.right) - w / 2);
+                const int x_lo = (int)org.x + 12;
+                const int x_hi = std::max(x_lo, (int)(org.x + rc.right - w - 12));
+                x = std::clamp(x, x_lo, x_hi);
+                int y = (int)org.y + (int)std::lround(s.lyric_y * rc.bottom) - h / 2;
+                const int y_lo = (int)org.y + 12;
+                const int y_hi = std::max(y_lo, (int)(org.y + rc.bottom - h - 12));
+                y = std::clamp(y, y_lo, y_hi);
 
                 std::string key = "card|" + header + "|" + std::to_string(s.lyric_active) + "|" +
                                   std::to_string(x) + "," + std::to_string(y) + "," +
