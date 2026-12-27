@@ -17,11 +17,13 @@ namespace fm {
 
 struct LyricLine {
     double t = 0.0;       // seconds
-    std::string text;     // UTF-8, tags and timestamps removed
+    std::string text;     // UTF-8 primary line, tags and timestamps removed
+    std::string sub;      // UTF-8 secondary line (bilingual), empty if monolingual
 };
 
 struct LyricWindow {
     std::vector<std::string> lines;
+    std::vector<std::string> subs;
     int active = -1;
 };
 

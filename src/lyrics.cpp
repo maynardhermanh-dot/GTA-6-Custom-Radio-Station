@@ -108,6 +108,23 @@ std::string strip_enhanced(const std::string& s)
     return o;
 }
 
+bool has_cjk_utf8(const std::string& s)
+{
+    for (size_t i = 0; i < s.size();) {
+        const unsigned char c = (unsigned char)s[i];
+        if (c < 0x80) { ++i; continue; }
+        if ((c & 0xE0) == 0xC0) { i += 2; continue; }
+        if ((c & 0xF0) == 0xE0) {
+            if (c >= 0xE3) return true;
+            i += 3;
+            continue;
+        }
+        if ((c & 0xF8) == 0xF0) { i += 4; continue; }
+        ++i;
+    }
+    return false;
+}
+
 std::vector<LyricLine> parse_lrc(const std::string& text)
 {
     std::vector<LyricLine> out;
@@ -142,11 +159,41 @@ std::vector<LyricLine> parse_lrc(const std::string& text)
         }
         if (times.empty()) continue;
         const std::string txt = trim(strip_enhanced(line.substr(i)));
+        std::string main_txt = txt;
+        std::string sub_txt;
+        const size_t sep = txt.find(" || ");
+        if (sep != std::string::npos) {
+            const std::string a = trim(txt.substr(0, sep));
+            const std::string b = trim(txt.substr(sep + 4));
+            if (has_cjk_utf8(b) && !has_cjk_utf8(a)) {
+                main_txt = b;
+                sub_txt = a;
+            } else {
+                main_txt = a;
+                sub_txt = b;
+            }
+        }
         const double shift = offset_ms / 1000.0;
-        for (double t : times) out.push_back({t - shift, txt});
+        for (double t : times) out.push_back({t - shift, main_txt, sub_txt});
     }
     std::stable_sort(out.begin(), out.end(), [](const LyricLine& a, const LyricLine& b) { return a.t < b.t; });
-    return out;
+    std::vector<LyricLine> merged;
+    merged.reserve(out.size());
+    for (const auto& cur : out) {
+        if (!merged.empty() && !cur.text.empty() && !merged.back().text.empty() &&
+            merged.back().sub.empty() && cur.sub.empty() &&
+            std::fabs(cur.t - merged.back().t) <= 0.05 && cur.text != merged.back().text) {
+            if (has_cjk_utf8(cur.text) && !has_cjk_utf8(merged.back().text)) {
+                merged.back().sub = merged.back().text;
+                merged.back().text = cur.text;
+            } else {
+                merged.back().sub = cur.text;
+            }
+        } else {
+            merged.push_back(cur);
+        }
+    }
+    return merged;
 }
 
 bool http_get(const std::wstring& url, std::string& body, unsigned long& status)
@@ -435,26 +482,48 @@ LyricWindow Lyrics::tick_window(const std::string& title, const std::string& art
         if (v[mid].t <= pos_s) lo = mid + 1;
         else hi = mid;
     }
-    if (!lo) return win;
-    const size_t cur = lo - 1;
-    if (v[cur].text.empty()) return win;
 
     std::vector<size_t> non_empty;
     non_empty.reserve(v.size());
-    int pos_idx = -1;
     for (size_t i = 0; i < v.size(); ++i) {
-        if (v[i].text.empty()) continue;
-        if (i == cur) pos_idx = (int)non_empty.size();
-        non_empty.push_back(i);
+        if (!v[i].text.empty()) non_empty.push_back(i);
     }
-    if (pos_idx < 0 || non_empty.empty()) return win;
+    if (non_empty.empty()) return win;
 
     const int n = (int)non_empty.size();
     const int k = std::min(max_lines, n);
+    if (!lo) {
+        const double first_t = v[non_empty[0]].t;
+        if (pos_s + 8.0 < first_t) return win;
+        win.lines.reserve((size_t)k);
+        win.subs.reserve((size_t)k);
+        for (int i = 0; i < k; ++i) {
+            const auto& item = v[non_empty[(size_t)i]];
+            win.lines.push_back(item.text);
+            win.subs.push_back(item.sub);
+        }
+        win.active = -1;
+        return win;
+    }
+
+    const size_t cur = lo - 1;
+    if (v[cur].text.empty()) return win;
+
+    int pos_idx = -1;
+    for (int i = 0; i < n; ++i) {
+        if (non_empty[(size_t)i] == cur) { pos_idx = i; break; }
+    }
+    if (pos_idx < 0) return win;
+
     int begin = pos_idx - k / 2;
     begin = std::max(0, std::min(begin, n - k));
     win.lines.reserve((size_t)k);
-    for (int i = 0; i < k; ++i) win.lines.push_back(v[non_empty[(size_t)(begin + i)]].text);
+    win.subs.reserve((size_t)k);
+    for (int i = 0; i < k; ++i) {
+        const auto& item = v[non_empty[(size_t)(begin + i)]];
+        win.lines.push_back(item.text);
+        win.subs.push_back(item.sub);
+    }
     win.active = pos_idx - begin;
     return win;
 }

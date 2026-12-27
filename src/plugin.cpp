@@ -5137,9 +5137,8 @@ void VISE_CALL on_tick(void*, double dt)
             if (lyrics_live && !lt.empty()) {
                 const double pos = np.pos_s - (double)g_cfg.lyrics_offset_ms / 1000.0;
                 lw = g_lyrics.tick_window(lt, la, np.len_s, pos, 5);
-                for (auto& ln : lw.lines) ln = utf8_cut(ln, g_cfg.lyrics_max_chars);
                 if (lw.active >= 0 && lw.active < (int)lw.lines.size()) {
-                    line = lw.lines[(size_t)lw.active];
+                    line = utf8_cut(lw.lines[(size_t)lw.active], g_cfg.lyrics_max_chars);
                 } else {
                     line = utf8_cut(g_lyrics.tick(lt, la, np.len_s, pos), g_cfg.lyrics_max_chars);
                 }
@@ -5156,9 +5155,10 @@ void VISE_CALL on_tick(void*, double dt)
             o.lyric_show = lyrics_live && (!lw.lines.empty() || !line.empty());
             o.lyric_text = line;
             o.lyric_lines = std::move(lw.lines);
+            o.lyric_subs = std::move(lw.subs);
             o.lyric_active = lw.active;
-            o.lyric_header_title = utf8_cut(lt, 32);
-            o.lyric_header_artist = utf8_cut(la, 28);
+            o.lyric_header_title = utf8_cut(lt, 48);
+            o.lyric_header_artist = utf8_cut(la, 40);
             o.lyric_x = g_cfg.lyrics_x;
             o.lyric_y = g_cfg.lyrics_y;
             o.lyric_size = g_cfg.lyrics_size;

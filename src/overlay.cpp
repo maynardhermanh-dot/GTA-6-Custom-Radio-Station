@@ -410,6 +410,148 @@ void text(Canvas& c, HFONT font, const std::string& s, int x, int y, int align, 
     }
 }
 
+void draw_contrast_veil(Canvas& c, int x0, int y0, int x1, int y1, float alpha)
+{
+    if (alpha <= 0.f || x1 <= x0 || y1 <= y0) return;
+    const int xx0 = std::max(0, x0), xx1 = std::min(c.w, x1);
+    const int yy0 = std::max(0, y0), yy1 = std::min(c.h, y1);
+    const float span_x = (float)std::max(1, x1 - x0);
+    const float edge_y = 18.f;
+    auto smooth = [](float x) {
+        const float t = std::clamp(x, 0.f, 1.f);
+        return t * t * (3.f - 2.f * t);
+    };
+    for (int yy = yy0; yy < yy1; ++yy) {
+        const float vt = smooth((float)(yy - yy0 + 1) / edge_y) * smooth((float)(yy1 - yy) / edge_y);
+        for (int xx = xx0; xx < xx1; ++xx) {
+            const float tx = std::clamp((float)(xx - x0) / span_x, 0.f, 1.f);
+            float base_a = 0.f;
+            if (tx <= 0.35f) base_a = 0.05f * (tx / 0.35f);
+            else if (tx <= 0.65f) base_a = 0.05f + 0.08f * ((tx - 0.35f) / 0.30f);
+            else base_a = 0.13f + 0.11f * ((tx - 0.65f) / 0.35f);
+            const float a = base_a * vt * alpha;
+            if (a > 0.001f) blend(c.px[yy * c.w + xx], 0.f, 0.f, 0.f, a);
+        }
+    }
+}
+
+void text_outlined(Canvas& c, HFONT font, const std::string& s, int x, int y_top, int align, float r, float g, float b,
+                   float alpha, float out_alpha, int out_px)
+{
+    if (s.empty() || alpha <= 0.f) return;
+    memset(c.mask, 0, (size_t)c.w * c.h * 4);
+    HGDIOBJ of = SelectObject(c.mdc, font);
+    SetBkMode(c.mdc, TRANSPARENT);
+    SetTextColor(c.mdc, RGB(255, 255, 255));
+    SIZE sz{};
+    const auto str = hud_text(s);
+    GetTextExtentPoint32W(c.mdc, str.data(), int(str.size()), &sz);
+    const int tw = (int)sz.cx, th = (int)sz.cy;
+    const int tx = align == 1 ? x - tw : align == 2 ? x - tw / 2 : x;
+    const int ty = y_top;
+    TextOutW(c.mdc, tx, ty, str.data(), int(str.size()));
+    SelectObject(c.mdc, of);
+
+    const int sx0 = std::max(0, tx), sx1 = std::min(c.w, tx + tw);
+    const int sy0 = std::max(0, ty), sy1 = std::min(c.h, ty + th);
+    if (sx0 >= sx1 || sy0 >= sy1) return;
+
+    if (out_px > 0 && out_alpha > 0.f) {
+        const int rad = std::clamp(out_px, 1, 2);
+        const int dx0 = std::max(0, sx0 - rad), dx1 = std::min(c.w, sx1 + rad);
+        const int dy0 = std::max(0, sy0 - rad), dy1 = std::min(c.h, sy1 + rad);
+        for (int yy = dy0; yy < dy1; ++yy) {
+            for (int xx = dx0; xx < dx1; ++xx) {
+                uint32_t max_cov = 0;
+                const int ky0 = std::max(sy0, yy - rad), ky1 = std::min(sy1 - 1, yy + rad);
+                const int kx0 = std::max(sx0, xx - rad), kx1 = std::min(sx1 - 1, xx + rad);
+                for (int ky = ky0; ky <= ky1; ++ky) {
+                    const int dy = ky - yy;
+                    for (int kx = kx0; kx <= kx1; ++kx) {
+                        const int dx = kx - xx;
+                        if (dx * dx + dy * dy > rad * rad + 1) continue;
+                        const uint32_t m = c.mask[ky * c.w + kx];
+                        const uint32_t cov = std::max({m & 0xFF, (m >> 8) & 0xFF, (m >> 16) & 0xFF});
+                        if (cov > max_cov) max_cov = cov;
+                    }
+                }
+                if (max_cov) blend(c.px[yy * c.w + xx], 0.04f, 0.05f, 0.07f, out_alpha * (max_cov / 255.f));
+            }
+        }
+    }
+
+    for (int yy = sy0; yy < sy1; ++yy) {
+        for (int xx = sx0; xx < sx1; ++xx) {
+            const uint32_t m = c.mask[yy * c.w + xx];
+            const uint32_t cov = std::max({m & 0xFF, (m >> 8) & 0xFF, (m >> 16) & 0xFF});
+            if (cov) blend(c.px[yy * c.w + xx], r, g, b, alpha * (cov / 255.f));
+        }
+    }
+}
+
+std::vector<std::string> wrap_utf8_lines(HFONT font, const std::string& s, int max_w, int max_rows = 3)
+{
+    std::vector<std::string> rows;
+    if (s.empty() || max_w <= 16 || max_rows <= 0) return rows;
+    std::vector<size_t> cuts;
+    cuts.push_back(0);
+    for (size_t i = 0; i < s.size();) {
+        const unsigned char c = (unsigned char)s[i];
+        size_t step = 1;
+        if ((c & 0xE0) == 0xC0) step = 2;
+        else if ((c & 0xF0) == 0xE0) step = 3;
+        else if ((c & 0xF8) == 0xF0) step = 4;
+        i = std::min(s.size(), i + step);
+        cuts.push_back(i);
+    }
+
+    size_t pos = 0;
+    while (pos < cuts.size() - 1) {
+        const size_t start_byte = cuts[pos];
+        if ((int)rows.size() == max_rows - 1) {
+            std::string rest = s.substr(start_byte);
+            if ((int)text_extent(font, rest).cx <= max_w) {
+                rows.push_back(std::move(rest));
+            } else {
+                size_t lo = pos + 1, hi = cuts.size() - 1, best = pos + 1;
+                while (lo <= hi) {
+                    const size_t mid = (lo + hi) / 2;
+                    std::string cand = s.substr(start_byte, cuts[mid] - start_byte) + "...";
+                    if ((int)text_extent(font, cand).cx <= max_w) { best = mid; lo = mid + 1; }
+                    else hi = mid - 1;
+                }
+                rows.push_back(s.substr(start_byte, cuts[best] - start_byte) + "...");
+            }
+            break;
+        }
+        std::string full = s.substr(start_byte);
+        if ((int)text_extent(font, full).cx <= max_w) {
+            rows.push_back(std::move(full));
+            break;
+        }
+        size_t lo = pos + 1, hi = cuts.size() - 1, best = pos + 1;
+        while (lo <= hi) {
+            const size_t mid = (lo + hi) / 2;
+            std::string cand = s.substr(start_byte, cuts[mid] - start_byte);
+            if ((int)text_extent(font, cand).cx <= max_w) { best = mid; lo = mid + 1; }
+            else hi = mid - 1;
+        }
+        size_t chosen = best;
+        if (chosen < cuts.size() - 1 && chosen > pos + 1) {
+            for (size_t k = chosen; k > pos + 1; --k) {
+                if (s[cuts[k] - 1] == ' ') { chosen = k; break; }
+            }
+        }
+        std::string piece = s.substr(start_byte, cuts[chosen] - start_byte);
+        while (!piece.empty() && piece.back() == ' ') piece.pop_back();
+        if (piece.empty()) piece = s.substr(start_byte, cuts[best] - start_byte);
+        rows.push_back(std::move(piece));
+        pos = chosen;
+        while (pos < cuts.size() - 1 && s[cuts[pos]] == ' ') ++pos;
+    }
+    return rows;
+}
+
 const menu::StockFaces& hud_assets()
 {
     static const menu::StockFaces assets(menu::stock_local_theme(true));
@@ -463,7 +605,8 @@ void run()
     uint64_t report_at=0;
     Canvas pcanvas, scanvas, ncanvas, lcanvas;
     HFONT pfont = nullptr, tfont = nullptr, hfont = nullptr, label_font = nullptr, lyfont = nullptr, lynfont = nullptr,
-          lyhfont = nullptr, lysubfont = nullptr;
+          lyhfont = nullptr, lyafont = nullptr, lysubfont = nullptr, lyfarfont = nullptr,
+          lyfont_en = nullptr, lysubfont_en = nullptr, lysecfont = nullptr;
     int pfont_px = 0, lyfont_px = 0, lyfont_weight = -1, lynfont_px = 0;
     bool lyfont_italic = false, lynfont_italic = false;
     std::wstring lyfont_face;
@@ -644,7 +787,7 @@ void run()
                 svis = true;
             }
         }
-        // Lyrics: 5-line scrolling card (or single-line fallback) in its own click-through window.
+        // Lyrics: LeonidaSub-style right-side bilingual scrolling overlay (or single-line fallback).
         const bool has_lyrics = !s.lyric_lines.empty() || !s.lyric_text.empty();
         const bool lyr = have && !IsIconic(game) && fg_pid == GetCurrentProcessId() && lyw && s.lyric_show &&
                          has_lyrics;
@@ -658,24 +801,49 @@ void run()
             for (const auto& ln : s.lyric_lines) {
                 if (has_cjk(ln)) { cjk = true; break; }
             }
-            const int lpx = std::max(12, (int)std::lround(rc.bottom * s.lyric_size));
-            const int active_weight = !s.lyric_lines.empty() ? std::max(s.lyric_weight, 600) : s.lyric_weight;
+            const float hud_scale = std::max(0.75f, std::min((float)rc.right / 1920.f, (float)rc.bottom / 1080.f));
+            const int lpx = !s.lyric_lines.empty()
+                                ? std::max(14, (int)std::lround(30.f * hud_scale))
+                                : std::max(12, (int)std::lround((float)rc.bottom * s.lyric_size));
+            const int active_weight = !s.lyric_lines.empty() ? FW_SEMIBOLD : s.lyric_weight;
             std::wstring face = cjk ? std::wstring(L"Microsoft YaHei UI") : std::wstring(L"Segoe UI");
             if (!s.lyric_font.empty()) face = hud_text(s.lyric_font);
-            if (lpx != lyfont_px || !lyfont || !lyhfont || !lysubfont || face != lyfont_face ||
+            if (lpx != lyfont_px || !lyfont || !lyhfont || !lyafont || !lysubfont || !lyfarfont ||
+                !lyfont_en || !lysubfont_en || !lysecfont || face != lyfont_face ||
                 active_weight != lyfont_weight || s.lyric_italic != lyfont_italic) {
                 if (lyfont) DeleteObject(lyfont);
                 if (lyhfont) DeleteObject(lyhfont);
+                if (lyafont) DeleteObject(lyafont);
                 if (lysubfont) DeleteObject(lysubfont);
+                if (lyfarfont) DeleteObject(lyfarfont);
+                if (lyfont_en) DeleteObject(lyfont_en);
+                if (lysubfont_en) DeleteObject(lysubfont_en);
+                if (lysecfont) DeleteObject(lysecfont);
+
                 lyfont = CreateFontW(-lpx, 0, 0, 0, active_weight, s.lyric_italic ? TRUE : FALSE, 0, 0, DEFAULT_CHARSET,
                                      OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, face.c_str());
-                const int sub_px = std::max(11, (int)std::lround(lpx * 0.86f));
-                lysubfont = CreateFontW(-sub_px, 0, 0, 0, FW_NORMAL, s.lyric_italic ? TRUE : FALSE, 0, 0,
-                                        DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
-                                        DEFAULT_PITCH, face.c_str());
-                const int hdr_px = std::max(11, (int)std::lround(lpx * 0.78f));
+                const int en_px = std::max(13, (int)std::lround(25.f * hud_scale));
+                lyfont_en = CreateFontW(-en_px, 0, 0, 0, FW_SEMIBOLD, FALSE, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS,
+                                        CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+                const int sub_px = std::max(12, (int)std::lround(26.f * hud_scale));
+                lysubfont = CreateFontW(-sub_px, 0, 0, 0, FW_NORMAL, FALSE, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS,
+                                        CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, face.c_str());
+                const int sub_en_px = std::max(12, (int)std::lround(22.f * hud_scale));
+                lysubfont_en = CreateFontW(-sub_en_px, 0, 0, 0, FW_NORMAL, FALSE, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS,
+                                           CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+                const int far_px = std::max(11, (int)std::lround(23.f * hud_scale));
+                lyfarfont = CreateFontW(-far_px, 0, 0, 0, FW_NORMAL, FALSE, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS,
+                                        CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, face.c_str());
+                const int sec_px = std::max(11, (int)std::lround(20.f * hud_scale));
+                lysecfont = CreateFontW(-sec_px, 0, 0, 0, FW_NORMAL, TRUE, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS,
+                                        CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+                const int hdr_px = std::max(12, (int)std::lround(22.f * hud_scale));
                 lyhfont = CreateFontW(-hdr_px, 0, 0, 0, FW_SEMIBOLD, FALSE, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS,
                                       CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, face.c_str());
+                const int art_px = std::max(11, (int)std::lround(17.f * hud_scale));
+                lyafont = CreateFontW(-art_px, 0, 0, 0, FW_NORMAL, FALSE, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS,
+                                      CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, face.c_str());
+
                 lyfont_px = lpx;
                 lyfont_face = face;
                 lyfont_weight = active_weight;
@@ -693,93 +861,157 @@ void run()
                 lkey.clear();
             }
             if (!s.lyric_lines.empty()) {
-                std::string header = s.lyric_header_title;
-                if (!s.lyric_header_artist.empty()) {
-                    header = header.empty() ? s.lyric_header_artist : (header + " · " + s.lyric_header_artist);
+                const int panel_w = std::min((int)std::lround(440.f * hud_scale), (int)std::lround((float)rc.right * 0.33f));
+                const int right_margin = (int)std::lround(36.f * hud_scale);
+                const int veil_pad_l = (int)std::lround(48.f * hud_scale);
+                const int pad_top = (int)std::lround(18.f * hud_scale);
+                const int pad_bot = (int)std::lround(22.f * hud_scale);
+                const int w = veil_pad_l + panel_w + right_margin;
+                const int right_edge = veil_pad_l + panel_w;
+                const int text_max_w = std::max(120, panel_w - (int)std::lround(8.f * hud_scale));
+                const int intra_gap = std::max(2, (int)std::lround(6.f * hud_scale));
+                const int active_gap = std::max(10, (int)std::lround(22.f * hud_scale));
+                const int inactive_gap = std::max(6, (int)std::lround(14.f * hud_scale));
+
+                const bool has_title = !s.lyric_header_title.empty();
+                const bool has_artist = !s.lyric_header_artist.empty();
+                const int eq_w = (int)std::lround(22.f * hud_scale);
+                const int eq_gap = (int)std::lround(10.f * hud_scale);
+                const int max_title_w = std::max(80, panel_w - eq_w - eq_gap);
+                const SIZE tsz = has_title ? text_extent(lyhfont, s.lyric_header_title) : SIZE{0, 0};
+                const SIZE asz = has_artist ? text_extent(lyafont, s.lyric_header_artist) : SIZE{0, 0};
+                const bool has_header = has_title || has_artist;
+                int hdr_h = 0;
+                if (has_header) {
+                    if (has_title) hdr_h += (int)tsz.cy + (int)std::lround(3.f * hud_scale);
+                    if (has_artist) hdr_h += (int)asz.cy + (int)std::lround(4.f * hud_scale);
+                    hdr_h += (int)std::lround(10.f * hud_scale) + std::max(1, (int)std::lround(hud_scale)) +
+                             (int)std::lround(16.f * hud_scale);
                 }
-                if (note && !header.empty()) header = "\xE2\x99\xAA " + header;
 
-                const int padx = std::max(12, (int)std::lround(lpx * 0.65f));
-                const int pady = std::max(10, (int)std::lround(lpx * 0.50f));
-                const int accent_w = 3;
-                const int accent_gap = std::max(10, (int)std::lround(lpx * 0.45f));
-                const int row_gap = std::max(4, (int)std::lround(lpx * 0.22f));
-                const SIZE hsz = header.empty() ? SIZE{0, 0} : text_extent(lyhfont, header);
-
-                int max_tw = (int)hsz.cx;
-                std::vector<int> row_h(s.lyric_lines.size(), lpx);
-                for (size_t i = 0; i < s.lyric_lines.size(); ++i) {
-                    const bool is_act = ((int)i == s.lyric_active);
-                    HFONT rf = is_act ? lyfont : lysubfont;
-                    const SIZE rsz = text_extent(rf, s.lyric_lines[i]);
-                    max_tw = std::max(max_tw, (int)rsz.cx);
-                    row_h[i] = std::max(12, (int)rsz.cy);
-                }
-
-                const int min_w = std::max(260, (int)(rc.right / 6));
-                const int max_w = std::max(340, (int)(rc.right / 3));
-                const int w = std::clamp(max_tw + padx * 2 + accent_w + accent_gap, min_w, max_w);
-                const int hdr_block = header.empty() ? 0 : ((int)hsz.cy + row_gap + 1 + row_gap * 2);
+                struct LineBlock {
+                    HFONT pfont = nullptr;
+                    HFONT sfont = nullptr;
+                    std::vector<std::string> plines;
+                    std::vector<std::string> slines;
+                    int ph = 0;
+                    int sh = 0;
+                    int total_h = 0;
+                    int dist = 0;
+                    bool is_act = false;
+                };
+                std::vector<LineBlock> blocks(s.lyric_lines.size());
                 int body_h = 0;
-                for (size_t i = 0; i < row_h.size(); ++i) {
-                    if (i > 0) body_h += row_gap;
-                    body_h += row_h[i];
-                }
-                const int h = pady * 2 + hdr_block + body_h;
-                const int margin_r = std::max(24, (int)(rc.right / 53));
-                int x = s.lyric_x >= 0.65f ? ((int)org.x + (int)rc.right - w - margin_r)
-                                           : ((int)org.x + (int)std::lround(s.lyric_x * rc.right) - w / 2);
-                const int x_lo = (int)org.x + 12;
-                const int x_hi = std::max(x_lo, (int)(org.x + rc.right - w - 12));
-                x = std::clamp(x, x_lo, x_hi);
-                int y = (int)org.y + (int)std::lround(s.lyric_y * rc.bottom) - h / 2;
-                const int y_lo = (int)org.y + 12;
-                const int y_hi = std::max(y_lo, (int)(org.y + rc.bottom - h - 12));
-                y = std::clamp(y, y_lo, y_hi);
+                for (size_t i = 0; i < s.lyric_lines.size(); ++i) {
+                    auto& b = blocks[i];
+                    b.dist = (s.lyric_active >= 0)
+                                 ? ((int)i > s.lyric_active ? (int)i - s.lyric_active : s.lyric_active - (int)i)
+                                 : 1;
+                    b.is_act = (s.lyric_active >= 0 && b.dist == 0);
+                    const bool line_cjk = has_cjk(s.lyric_lines[i]);
+                    if (b.is_act) b.pfont = line_cjk ? lyfont : lyfont_en;
+                    else if (b.dist == 1) b.pfont = line_cjk ? lysubfont : lysubfont_en;
+                    else b.pfont = lyfarfont;
 
-                std::string key = "card|" + header + "|" + std::to_string(s.lyric_active) + "|" +
-                                  std::to_string(x) + "," + std::to_string(y) + "," +
-                                  std::to_string(w) + "x" + std::to_string(h) + "|" +
-                                  std::to_string((int)s.lyric_color[0]) + "," + std::to_string((int)s.lyric_color[1]) +
-                                  "," + std::to_string((int)s.lyric_color[2]) + "," +
-                                  std::to_string((int)s.lyric_color[3]) + "|" +
-                                  std::to_string((int)s.lyric_bg[0]) + "," + std::to_string((int)s.lyric_bg[1]) + "," +
-                                  std::to_string((int)s.lyric_bg[2]) + "," + std::to_string((int)s.lyric_bg[3]) + "|" +
-                                  std::to_string((int)s.lyric_shadow);
+                    b.plines = wrap_utf8_lines(b.pfont, s.lyric_lines[i], text_max_w, 3);
+                    const int p_lh = std::max(12, (int)text_extent(b.pfont, "Ay").cy);
+                    b.ph = (int)b.plines.size() * p_lh;
+                    b.total_h = b.ph;
+
+                    if (b.is_act && i < s.lyric_subs.size() && !s.lyric_subs[i].empty() &&
+                        s.lyric_subs[i] != s.lyric_lines[i]) {
+                        b.sfont = lysecfont;
+                        b.slines = wrap_utf8_lines(b.sfont, s.lyric_subs[i], text_max_w, 2);
+                        const int s_lh = std::max(11, (int)text_extent(b.sfont, "Ay").cy);
+                        b.sh = (int)b.slines.size() * s_lh;
+                        if (b.sh > 0) b.total_h += intra_gap + b.sh;
+                    }
+                    if (i > 0) {
+                        const bool prev_act = blocks[i - 1].is_act;
+                        body_h += (prev_act || b.is_act) ? active_gap : inactive_gap;
+                    }
+                    body_h += b.total_h;
+                }
+
+                const int h = pad_top + hdr_h + body_h + pad_bot;
+                const int x_lo = (int)org.x;
+                const int x_hi = std::max(x_lo, (int)org.x + (int)rc.right - w);
+                const int x = std::clamp((int)org.x + (int)rc.right - w, x_lo, x_hi);
+                const int y_lo = (int)org.y + 12;
+                const int y_hi = std::max(y_lo, (int)org.y + (int)rc.bottom - h - 12);
+                const int y = std::clamp((int)org.y + (int)std::lround((float)rc.bottom * 0.48f) - h / 2, y_lo, y_hi);
+
+                std::string key = "leonida|" + s.lyric_header_title + "|" + s.lyric_header_artist + "|" +
+                                  std::to_string(s.lyric_active) + "|" + std::to_string(x) + "," + std::to_string(y) +
+                                  "," + std::to_string(w) + "x" + std::to_string(h);
                 for (const auto& ln : s.lyric_lines) { key += '|'; key += ln; }
+                for (const auto& sb : s.lyric_subs) { key += '^'; key += sb; }
 
                 if (key != lkey && lcanvas.resize(w, h)) {
                     memset(lcanvas.px, 0, (size_t)w * h * 4);
-                    const float br = s.lyric_bg[3] ? s.lyric_bg[0] / 255.f : 12.f / 255.f;
-                    const float bg = s.lyric_bg[3] ? s.lyric_bg[1] / 255.f : 14.f / 255.f;
-                    const float bb = s.lyric_bg[3] ? s.lyric_bg[2] / 255.f : 18.f / 255.f;
-                    const float ba = s.lyric_bg[3] ? s.lyric_bg[3] / 255.f : 0.64f;
-                    fill_rect(lcanvas, 0, 0, (float)w, (float)h, br, bg, bb, ba);
-                    fill_rect(lcanvas, (float)padx, (float)pady, (float)accent_w, (float)(h - pady * 2),
-                              s.fill[0] / 255.f, s.fill[1] / 255.f, s.fill[2] / 255.f, 0.92f);
+                    draw_contrast_veil(lcanvas, 0, 0, w, h, 1.f);
 
-                    const float ca = s.lyric_color[3] / 255.f;
-                    const float cr = s.lyric_color[0] / 255.f, cg = s.lyric_color[1] / 255.f, cb = s.lyric_color[2] / 255.f;
-                    const int tx = padx + accent_w + accent_gap;
-                    int cy = pady;
-                    if (!header.empty()) {
-                        text(lcanvas, lyhfont, header, tx, cy + (int)hsz.cy / 2, 0, 0.85f * ca, 1.f, s.lyric_shadow,
-                             cr, cg, cb);
-                        cy += (int)hsz.cy + row_gap;
-                        fill_rect(lcanvas, (float)tx, (float)cy, (float)(w - tx - padx), 1.f, 1.f, 1.f, 1.f, 0.18f);
-                        cy += 1 + row_gap * 2;
+                    int cy = pad_top;
+                    if (has_header) {
+                        if (has_title) {
+                            const auto tlines = wrap_utf8_lines(lyhfont, s.lyric_header_title, max_title_w, 1);
+                            const std::string& tstr = tlines.empty() ? s.lyric_header_title : tlines[0];
+                            const int tw = std::min((int)text_extent(lyhfont, tstr).cx, max_title_w);
+                            text_outlined(lcanvas, lyhfont, tstr, right_edge, cy, 1, 0.90f, 0.90f, 0.90f, 0.85f, 0.80f, 1);
+                            const int eq_x = std::max(veil_pad_l, right_edge - tw - eq_gap - eq_w);
+                            const int eq_h = std::max(8, (int)std::lround(15.f * hud_scale));
+                            const int eq_bottom = cy + (int)std::lround((float)tsz.cy * 0.85f);
+                            const float bar_lvls[4] = {0.42f, 0.92f, 0.64f, 0.78f};
+                            const float bar_w = std::max(1.5f, 3.f * hud_scale);
+                            const float bar_step = 6.f * hud_scale;
+                            for (int bi = 0; bi < 4; ++bi) {
+                                const float bh = std::max(2.f * hud_scale, (float)eq_h * bar_lvls[bi]);
+                                const float bx = (float)eq_x + (float)bi * bar_step;
+                                const float by = (float)eq_bottom - bh;
+                                fill_rect(lcanvas, bx - 0.8f, by - 0.8f, bar_w + 1.6f, bh + 1.6f, 0.08f, 0.08f, 0.09f, 0.65f);
+                                fill_rect(lcanvas, bx, by, bar_w, bh, 0.77f, 0.77f, 0.78f, 0.74f);
+                            }
+                            cy += (int)tsz.cy + (int)std::lround(3.f * hud_scale);
+                        }
+                        if (has_artist) {
+                            text_outlined(lcanvas, lyafont, s.lyric_header_artist, right_edge, cy, 1, 0.77f, 0.77f,
+                                          0.78f, 0.68f, 0.72f, 1);
+                            cy += (int)asz.cy + (int)std::lround(4.f * hud_scale);
+                        }
+                        cy += (int)std::lround(10.f * hud_scale);
+                        const int div_w = (int)std::lround(96.f * hud_scale);
+                        const int div_h = std::max(1, (int)std::lround(hud_scale));
+                        fill_rect(lcanvas, (float)(right_edge - div_w), (float)cy, (float)div_w, (float)div_h, 1.f, 1.f,
+                                  1.f, 0.18f);
+                        cy += div_h + (int)std::lround(16.f * hud_scale);
                     }
-                    for (size_t i = 0; i < s.lyric_lines.size(); ++i) {
-                        const int dist = (s.lyric_active >= 0)
-                            ? ((int)i > s.lyric_active ? (int)i - s.lyric_active : s.lyric_active - (int)i)
-                            : 0;
-                        const bool is_act = (dist == 0);
-                        const float fade = is_act ? ca : (dist == 1 ? 0.62f * ca : 0.34f * ca);
-                        HFONT rf = is_act ? lyfont : lysubfont;
-                        text(lcanvas, rf, s.lyric_lines[i], tx, cy + row_h[i] / 2, 0, fade, 1.f,
-                             is_act ? s.lyric_shadow : false, cr, cg, cb);
-                        cy += row_h[i] + row_gap;
+
+                    for (size_t i = 0; i < blocks.size(); ++i) {
+                        const auto& b = blocks[i];
+                        const float p_col = b.is_act ? 0.98f : 0.90f;
+                        const float p_alpha = b.is_act ? 1.00f : (b.dist == 1 ? 0.55f : 0.28f);
+                        const float p_out = b.is_act ? 0.88f : (b.dist == 1 ? 0.50f : 0.25f);
+                        const int p_rad = b.is_act ? 2 : 1;
+                        const int p_lh = std::max(12, (int)text_extent(b.pfont, "Ay").cy);
+                        int ly = cy;
+                        for (const auto& pl : b.plines) {
+                            text_outlined(lcanvas, b.pfont, pl, right_edge, ly, 1, p_col, p_col, p_col, p_alpha, p_out, p_rad);
+                            ly += p_lh;
+                        }
+                        if (!b.slines.empty()) {
+                            ly += intra_gap;
+                            const int s_lh = std::max(11, (int)text_extent(b.sfont, "Ay").cy);
+                            for (const auto& sl : b.slines) {
+                                text_outlined(lcanvas, b.sfont, sl, right_edge, ly, 1, 0.90f, 0.90f, 0.90f, 0.90f, 0.80f, 1);
+                                ly += s_lh;
+                            }
+                        }
+                        cy += b.total_h;
+                        if (i + 1 < blocks.size()) {
+                            cy += (b.is_act || blocks[i + 1].is_act) ? active_gap : inactive_gap;
+                        }
                     }
+
                     if (present(lyw, lcanvas, x, y)) lkey = key;
                     else lkey.clear();
                 }
@@ -906,7 +1138,12 @@ void run()
     if (lyfont) DeleteObject(lyfont);
     if (lynfont) DeleteObject(lynfont);
     if (lyhfont) DeleteObject(lyhfont);
+    if (lyafont) DeleteObject(lyafont);
     if (lysubfont) DeleteObject(lysubfont);
+    if (lyfarfont) DeleteObject(lyfarfont);
+    if (lyfont_en) DeleteObject(lyfont_en);
+    if (lysubfont_en) DeleteObject(lysubfont_en);
+    if (lysecfont) DeleteObject(lysecfont);
 }
 
 } // namespace
