@@ -383,30 +383,33 @@ void Lyrics::worker()
     }
 }
 
-std::string Lyrics::tick(const std::string& title, const std::string& artist, double len_s, double pos_s)
+std::shared_ptr<const std::vector<LyricLine>> Lyrics::lookup(const std::string& title, const std::string& artist,
+                                                             double len_s)
 {
     if (title.empty()) return {};
     const std::string key = make_key(title, artist, len_s);
     const unsigned long long now = GetTickCount64();
-    std::shared_ptr<const std::vector<LyricLine>> lines;
-    {
-        std::lock_guard<std::mutex> lk(mu_);
-        if (key != want_key_) {
-            want_key_ = key;
-            want_ = {key, title, artist, len_s};
-            lines_.reset();
-            lines_key_.clear();
+    std::lock_guard<std::mutex> lk(mu_);
+    if (key != want_key_) {
+        want_key_ = key;
+        want_ = {key, title, artist, len_s};
+        lines_.reset();
+        lines_key_.clear();
+        pending_ = true;
+        cv_.notify_one();
+    } else if (lines_key_ != key && !pending_ && !in_flight_) {
+        const auto it = retry_at_.find(key);
+        if (it == retry_at_.end() || now >= it->second) {
             pending_ = true;
             cv_.notify_one();
-        } else if (lines_key_ != key && !pending_ && !in_flight_) {
-            const auto it = retry_at_.find(key);
-            if (it == retry_at_.end() || now >= it->second) {
-                pending_ = true;
-                cv_.notify_one();
-            }
         }
-        if (lines_key_ == key && lines_) lines = lines_;
     }
+    return (lines_key_ == key && lines_) ? lines_ : std::shared_ptr<const std::vector<LyricLine>>{};
+}
+
+std::string Lyrics::tick(const std::string& title, const std::string& artist, double len_s, double pos_s)
+{
+    const auto lines = lookup(title, artist, len_s);
     if (!lines) return {};
     const auto& v = *lines;
     size_t lo = 0, hi = v.size();
@@ -416,6 +419,44 @@ std::string Lyrics::tick(const std::string& title, const std::string& artist, do
         else hi = mid;
     }
     return lo ? v[lo - 1].text : std::string();
+}
+
+LyricWindow Lyrics::tick_window(const std::string& title, const std::string& artist, double len_s, double pos_s,
+                                int max_lines)
+{
+    LyricWindow win;
+    if (max_lines <= 0) return win;
+    const auto lines = lookup(title, artist, len_s);
+    if (!lines || lines->empty()) return win;
+    const auto& v = *lines;
+    size_t lo = 0, hi = v.size();
+    while (lo < hi) {
+        const size_t mid = (lo + hi) / 2;
+        if (v[mid].t <= pos_s) lo = mid + 1;
+        else hi = mid;
+    }
+    if (!lo) return win;
+    const size_t cur = lo - 1;
+    if (v[cur].text.empty()) return win;
+
+    std::vector<size_t> non_empty;
+    non_empty.reserve(v.size());
+    int pos_idx = -1;
+    for (size_t i = 0; i < v.size(); ++i) {
+        if (v[i].text.empty()) continue;
+        if (i == cur) pos_idx = (int)non_empty.size();
+        non_empty.push_back(i);
+    }
+    if (pos_idx < 0 || non_empty.empty()) return win;
+
+    const int n = (int)non_empty.size();
+    const int k = std::min(max_lines, n);
+    int begin = pos_idx - k / 2;
+    begin = std::max(0, std::min(begin, n - k));
+    win.lines.reserve((size_t)k);
+    for (int i = 0; i < k; ++i) win.lines.push_back(v[non_empty[(size_t)(begin + i)]].text);
+    win.active = pos_idx - begin;
+    return win;
 }
 
 } // namespace fm

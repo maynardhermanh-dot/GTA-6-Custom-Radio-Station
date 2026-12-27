@@ -5127,14 +5127,22 @@ void VISE_CALL on_tick(void*, double dt)
         const uint32_t c = g_cfg.bar_color;
         o.fill[0] = (uint8_t)(c >> 24); o.fill[1] = (uint8_t)(c >> 16);
         o.fill[2] = (uint8_t)(c >> 8);  o.fill[3] = (uint8_t)c;
-        // Lyrics: the current synced line for the song playing on Custom (any of its sources).
+        // Lyrics: the current synced line (or 5-line scrolling window) for Custom, custom stations, and speakers.
         if (g_cfg.lyrics) {
             const std::string lt = np.title.empty() ? np.text : np.title;
             const std::string la = np.title.empty() ? std::string() : np.artist;
+            const bool lyrics_live = our_live() || g_custom_here || x_here();
             std::string line;
-            if (g_custom_live && !lt.empty()) {
+            fm::LyricWindow lw;
+            if (lyrics_live && !lt.empty()) {
                 const double pos = np.pos_s - (double)g_cfg.lyrics_offset_ms / 1000.0;
-                line = utf8_cut(g_lyrics.tick(lt, la, np.len_s, pos), g_cfg.lyrics_max_chars);
+                lw = g_lyrics.tick_window(lt, la, np.len_s, pos, 5);
+                for (auto& ln : lw.lines) ln = utf8_cut(ln, g_cfg.lyrics_max_chars);
+                if (lw.active >= 0 && lw.active < (int)lw.lines.size()) {
+                    line = lw.lines[(size_t)lw.active];
+                } else {
+                    line = utf8_cut(g_lyrics.tick(lt, la, np.len_s, pos), g_cfg.lyrics_max_chars);
+                }
                 if (!line.empty() && g_cfg.lyrics_track) {
                     const std::string tt = utf8_cut(lt, g_cfg.lyrics_title_chars);
                     const std::string aa = utf8_cut(la, g_cfg.lyrics_artist_chars);
@@ -5145,8 +5153,12 @@ void VISE_CALL on_tick(void*, double dt)
                     line = prefix + line;
                 }
             }
-            o.lyric_show = g_custom_live && !line.empty();
+            o.lyric_show = lyrics_live && (!lw.lines.empty() || !line.empty());
             o.lyric_text = line;
+            o.lyric_lines = std::move(lw.lines);
+            o.lyric_active = lw.active;
+            o.lyric_header_title = utf8_cut(lt, 32);
+            o.lyric_header_artist = utf8_cut(la, 28);
             o.lyric_x = g_cfg.lyrics_x;
             o.lyric_y = g_cfg.lyrics_y;
             o.lyric_size = g_cfg.lyrics_size;

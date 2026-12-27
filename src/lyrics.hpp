@@ -20,6 +20,11 @@ struct LyricLine {
     std::string text;     // UTF-8, tags and timestamps removed
 };
 
+struct LyricWindow {
+    std::vector<std::string> lines;
+    int active = -1;
+};
+
 // One worker thread fetches lyrics for the song the game is playing, once per song. The game tick only
 // hands over the song and asks for the line at a position; it never waits on the network.
 class Lyrics {
@@ -30,6 +35,8 @@ public:
     // Called from the game tick with the song now playing and its position in seconds. Returns the line
     // active at pos_s, or an empty string while the song's lyrics are not loaded / it has none.
     std::string tick(const std::string& title, const std::string& artist, double len_s, double pos_s);
+    LyricWindow tick_window(const std::string& title, const std::string& artist, double len_s, double pos_s,
+                            int max_lines = 5);
 
 private:
     struct Request {
@@ -37,6 +44,8 @@ private:
         double len = 0.0;
     };
     void worker();
+    std::shared_ptr<const std::vector<LyricLine>> lookup(const std::string& title, const std::string& artist,
+                                                         double len_s);
     bool load(const Request& r, std::shared_ptr<const std::vector<LyricLine>>& out);
     bool fetch(const Request& r, std::string& lrc, bool& found);
 

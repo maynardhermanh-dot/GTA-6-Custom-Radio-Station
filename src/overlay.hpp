@@ -161,6 +161,11 @@ struct OverlayState {
     bool   lyric_italic = true;
     int    lyric_weight = 400;
     std::string lyric_font;       // empty = Segoe UI (Latin) / Microsoft YaHei UI (other scripts)
+    // Multi-line scrolling lyrics card (Route B: LeonidaSub-style right-side panel).
+    std::vector<std::string> lyric_lines;
+    int lyric_active = -1;
+    std::string lyric_header_title;
+    std::string lyric_header_artist;
 };
 
 // The game's main window (null if not found).
